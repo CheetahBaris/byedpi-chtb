@@ -1,4 +1,5 @@
 .vscode
+.vs/
 ciadpi.exe
 ciadpi
 *.o
