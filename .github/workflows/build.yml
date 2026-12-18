@@ -95,24 +95,30 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      # Checkout даёт gh локальный .git с настроенным remote (запасной вариант
-      # определения репозитория; основной — --repo ниже).
-      - uses: actions/checkout@v4
-
+      # ВНИМАНИЕ: checkout НЕ делаем — в репозитории уже есть каталог dist/
+      # (упаковочные файлы апстрима), и `find dist` подхватил бы их лишние
+      # файлы (в т.ч. несколько README.md → 422 ReleaseAsset.name already
+      # exists). Артефакты качаем в изолированный каталог release-assets/.
+      # gh определяет репозиторий явно через --repo (без .git не нужен).
       - uses: actions/download-artifact@v4
         with:
-          path: dist
+          path: release-assets
 
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          files="$(find dist -type f)"
+          files="$(find release-assets -type f)"
           echo "Release files:"; echo "$files"
-          # ВНИМАНИЕ: у `gh release create` НЕТ флага --clobber (см. manual);
-          # существующий релиз для тега не пересоздаётся — если релиз уже есть,
-          # шаг упадёт вниально и это видно в логе.
+          # Идемпотентность: если для тега уже есть (в т.ч. частичный) релиз —
+          # удаляем его (сам тег не трогается) и создаём заново. У
+          # `gh release create` НЕТ флага --clobber (см. manual).
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release for $GITHUB_REF_NAME already exists - deleting it"
+            gh release delete "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --yes
+          fi
+          # shellcheck disable=SC2086
           gh release create "$GITHUB_REF_NAME" $files \
             --repo "$GITHUB_REPOSITORY" \
             --title "ciadpi $GITHUB_REF_NAME" \
