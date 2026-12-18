@@ -51,6 +51,9 @@
 
 #define FM_RAND 1
 #define FM_ORIG 2
+#define FM_MIRROR 4
+#define FM_DUPSID 8
+#define FM_PADENCAP 16
 
 enum demode {
     DESYNC_NONE,
@@ -101,6 +104,7 @@ struct desync_params {
     const char **fake_sni_list;
     int fake_mod;
     int fake_tls_size;
+    int fake_per;
     bool drop_sack;
     char oob_char[2];
     

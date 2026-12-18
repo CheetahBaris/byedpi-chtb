@@ -106,6 +106,7 @@ struct eval {
     const char *restore_orig;
     size_t restore_orig_len;
     unsigned int part_sent;
+    unsigned int ghost_sent;
 };
 
 struct poolhd {

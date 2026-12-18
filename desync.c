@@ -122,7 +122,11 @@ static struct packet get_tcp_fake(const char *buffer, ssize_t n,
         pkt = info->type == IS_HTTP ? fake_http : fake_tls;
     }
     ssize_t ps = n > pkt.size ? n : pkt.size;
+    bool mirror = (opt->fake_mod & FM_MIRROR) && info->type == IS_HTTPS;
     
+    if (mirror) {
+        ps += 64; // room for padencap
+    }
     char *p = alloc_pktd(ps);
     if (!p) {
         uniperror("malloc/mmap");
@@ -132,6 +136,7 @@ static struct packet get_tcp_fake(const char *buffer, ssize_t n,
     if (opt->fake_sni_count) {
         sni = opt->fake_sni_list[rand() % opt->fake_sni_count];
     }
+    ssize_t mirror_sz = 0;
     do {
         ssize_t f_size = opt->fake_tls_size;
         if (f_size < 0) {
@@ -139,6 +144,35 @@ static struct packet get_tcp_fake(const char *buffer, ssize_t n,
         }
         if (f_size > n || f_size <= 0) {
             f_size = n;
+        }
+        if (mirror) {
+            memcpy(p, buffer, n);
+            randomize_tls(p, n);
+            
+            if (sni && change_tls_sni(sni, p, n, f_size) < 0) {
+                LOG(LOG_E, "mirror: change sni error\n");
+            }
+            else {
+                if (opt->fake_mod & FM_DUPSID) {
+                    if (n >= 44) {
+                        uint8_t sid_len = buffer[43];
+                        if (44 + sid_len <= f_size) {
+                            memcpy(p + 44, buffer + 44, sid_len);
+                        }
+                    }
+                }
+                if (opt->fake_mod & FM_PADENCAP) {
+                    int nn = padencap_tls(p, f_size, ps - f_size);
+                    if (nn > 0) {
+                        f_size = nn;
+                    }
+                    else {
+                        LOG(LOG_E, "padencap error\n");
+                    }
+                }
+                mirror_sz = f_size;
+                break;
+            }
         }
         if ((opt->fake_mod & FM_ORIG) && info->type == IS_HTTPS) {
             memcpy(p, buffer, n);
@@ -154,11 +188,11 @@ static struct packet get_tcp_fake(const char *buffer, ssize_t n,
         }
     } while(0);
     
-    if (opt->fake_mod & FM_RAND) {
+    if (!mirror_sz && (opt->fake_mod & FM_RAND)) {
         randomize_tls(p, ps);
     }
     pkt.data = p;
-    pkt.size = ps;
+    pkt.size = mirror_sz ? mirror_sz : ps;
     
     if (opt->fake_offset.m) {
         pkt.off = gen_offset(opt->fake_offset.pos, 
@@ -585,6 +619,30 @@ ssize_t desync(struct poolhd *pool,
             s = pos - lp;
         } else 
         {
+        #ifdef FAKE_SUPPORT
+        if (dp.fake_per && val->pair->round_count == 1
+                && part.m != DESYNC_FAKE
+                && val->pair->ghost_sent < (unsigned )dp.fake_per) {
+            struct packet gpkt = get_tcp_fake(buffer, n, &info, &dp);
+            if (gpkt.data) {
+                long gseg = pos - lp;
+                if (gseg > gpkt.size - gpkt.off) {
+                    gseg = gpkt.size - gpkt.off;
+                }
+                ssize_t gs = gseg > 0 ? send_fake(val, 
+                    buffer + lp, gseg, &dp, gpkt) : 0;
+                #ifndef __linux
+                free(gpkt.data);
+                #endif
+                if (gs > 0) {
+                    val->pair->ghost_sent++;
+                }
+                LOG(LOG_S, "ghost: pos=%ld-%ld, seg=%ld, sent=%zd\n", 
+                    lp, pos, gseg, gs);
+                restore_state(val);
+            }
+        }
+        #endif
         switch (part.m) {
             #ifdef FAKE_SUPPORT
             case DESYNC_FAKE:;

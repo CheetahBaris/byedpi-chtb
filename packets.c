@@ -330,6 +330,41 @@ int change_tls_sni(const char *host, char *buffer, ssize_t n, ssize_t nn)
 }
 
 
+int padencap_tls(char *buffer, ssize_t n, ssize_t room)
+{
+    if (n < 44 || room < 8) {
+        return -1;
+    }
+    uint16_t r_sz = ANTOHS(buffer, 3);
+    if (n != 5 + r_sz) {
+        return -1;
+    }
+    size_t skip = find_ext_block(buffer, n);
+    if (!skip || (skip + 2) > (size_t )n) {
+        return -1;
+    }
+    int pad = 8 + (rand() % 33);
+    if (pad > room) {
+        pad = (int )room;
+        if (pad < 8) {
+            return -1;
+        }
+    }
+    if (r_sz + pad > 0xffff) {
+        return -1;
+    }
+    buffer[n] = 0x00;
+    buffer[n + 1] = 0x15;
+    SHTONA(buffer, n + 2, (uint16_t )(pad - 4));
+    memset(buffer + n + 4, 0, (size_t )(pad - 4));
+    
+    SHTONA(buffer, skip, ANTOHS(buffer, skip) + pad);
+    SHTONA(buffer, 3, r_sz + pad);
+    SHTONA(buffer, 7, r_sz - 4 + pad);
+    return (int )(n + pad);
+}
+
+
 bool is_tls_chello(const char *buffer, size_t bsize)
 {
     return (bsize > 5 &&

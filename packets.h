@@ -31,6 +31,8 @@ extern char udp_data[64];
 
 int change_tls_sni(const char *host, char *buffer, ssize_t bsize, ssize_t nn);
 
+int padencap_tls(char *buffer, ssize_t n, ssize_t room);
+
 bool is_tls_chello(const char *buffer, size_t bsize);
 
 int parse_tls(const char *buffer, size_t bsize, char **hs);

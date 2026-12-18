@@ -240,3 +240,39 @@ tlsrec/TTL/fake). Реально новые для нас вещи: **надёж
   репозитории/сборки, цикл «движок → приложение», первые шаги) — commit `a0170e4`.
   `.vs/` добавлен в `.gitignore`. Доработки будут вестись в отдельной сессии по этому пути.
 - Код движка не тронут. Осталось: выбор базового коммита → Фаза 0 (по команде).
+
+### 2026-12-18, сессия 3 (Фаза 0 + Фаза 1: M1+M2 — код движка)
+- **Фаза 0 завершена:** базовый коммит — `main`/`97bdf6b` (решение пользователя —
+  подхватить 13 фиксов апстрима); ветка `engine-upgrade` создана (от `d541b3b`,
+  исходники идентичны `97bdf6b`), тег `baseline-engine-17.3` поставлен.
+- **Фаза 1 (M1 fake-mirror + M2 fake-per-segment)** реализована, VERSION 17.3 → 17.4:
+  - `params.h`: биты fake_mod — `FM_MIRROR=4`, `FM_DUPSID=8`, `FM_PADENCAP=16`;
+    поле `fake_per`. (`fake_repeats` не добавлялся — повторы ограничены бюджетом `fake_per`.)
+  - `packets.c/h`: `padencap_tls(buffer, n, room)` — дописывает в клон ClientHello
+    расширение Padding (0x0015, 8–40 байт): пересчёт длин записи (offset 3), handshake
+    (offset 7) и ext-блока (`skip`); guard'ы: `n == 5 + r_sz`, 16-битный overflow, room.
+  - `desync.c::get_tcp_fake`: ветка `FM_MIRROR` — клон настоящего CH → `randomize_tls`
+    (всегда для mirror) → `change_tls_sni` (при `-n`; при сбое — fallback на шаблон,
+    как у `orig`) → `dupsid` (восстановление SessionID из оригинального CH) → `padencap`;
+    аллокация +64 байта под padding. Mirror только для `IS_HTTPS`.
+  - `desync.c::desync()`: ghost-префикс — при `--fake-per N` (N>0) перед каждой частью,
+    кроме DESYNC_FAKE, отправляется фейк (`get_tcp_fake` + `send_fake` + немедленный
+    `restore_state` — возврат TTL и страницы); бюджет N на запрос, счётчик `ghost_sent`
+    в `struct eval` (переживает возвраты EAGAIN); только первый запрос
+    (`round_count == 1`); сброс вместе с `part_sent` (`reconnect`, новый раунд — `extend.c`).
+  - `main.c`: `-G, --fake-per <num>` (0 — выкл.); `-Q` принимает `mirror`, `dupsid`,
+    `padencap` (префиксный разбор в cases 'm'/'d'/'p'; `msize=`, `rand`, `orig` — без изменений);
+    help-текст обновлён.
+  - `README.md`: справка по `-G` и новым модификаторам `-Q`, секция `--fake-per` с примером.
+- **Ограничения соблюдены:** все флаги opt-in; дефолты (`fake_per=0`, fake_mod без новых битов) —
+  исполняемый путь идентичен 17.3 (в цикле частей одно дополнительное условие, по умолчанию
+  не срабатывает); CLI обратно совместим; новых предупреждений нет.
+- **Верификация (локально):** NDK r27 (clang 18), `--target=aarch64-linux-android24`,
+  `-std=c99 -Wall -Wextra -pedantic` (+ `-Wno-unused -Wno-unused-parameter` как в Makefile):
+  полная компиляция+линковка всех 7 `.c` — успех (бинарь ~84 KB); предупреждения только
+  pre-existing (`nonstring` в packets.c — есть в baseline; unused-функции/параметры в заголовках).
+  Windows-путь не проверялся (нет MinGW/clang-cl на машине; канонический гейт — NDK-сборка).
+- **Не сделано / следующий шаг:** Kotlin-интеграция в app-репо (StrategyArgs, StrategyFamilies,
+  PromptBuilder, lab_strategies.txt + регрессия WinnersCache/LabVerdicts); `assembleRelease` →
+  установка → smoke → A/B (baseline vs +M1 vs +M1+M2, confirm 3/3) → тег `phase1-ok`;
+  синхронизация журнала §7 в каноническую копию app-репо. На GitHub ничего не пушилось.

@@ -29,7 +29,7 @@
     #define close(fd) closesocket(fd)
 #endif
 
-#define VERSION "17.3"
+#define VERSION "17.4"
 
 ASSERT(sizeof(struct in_addr) == 4)
 ASSERT(sizeof(struct in6_addr) == 16)
@@ -107,6 +107,8 @@ static const char help_text[] = {
     "    -q, --disoob <pos_t>      Split and send reverse order as OOB data\n"
     #ifdef FAKE_SUPPORT
     "    -f, --fake <pos_t>        Split and send fake packet\n"
+    "    -G, --fake-per <num>      Send fake packet before each part,\n"
+    "                              limit num (round 1 only)\n"
     #ifdef __linux__
     "    -S, --md5sig              Add MD5 Signature option for fake packets\n"
     #endif
@@ -116,7 +118,8 @@ static const char help_text[] = {
     "    -t, --ttl <num>           TTL of fake packets, default 8\n"
     "    -O, --fake-offset <pos_t> Fake data start offset\n"
     "    -l, --fake-data <f|:str>  Set custom fake packet\n"
-    "    -Q, --fake-tls-mod <flag> Modify fake TLS CH: rand,orig,msize=<int>\n"
+    "    -Q, --fake-tls-mod <flag> Modify fake TLS CH: rand,orig,mirror,\n"
+    "                              dupsid,padencap,msize=<int>\n"
     "    -e, --oob-data <char>     Set custom OOB data\n"
     "    -M, --mod-http <h,d,r>    Modify HTTP: hcsmix,dcsmix,rmspace\n"
     "    -r, --tlsrec <pos_t>      Make TLS record at position\n"
@@ -170,6 +173,7 @@ const struct option options[] = {
     {"disoob",        1, 0, 'q'},
     #ifdef FAKE_SUPPORT
     {"fake",          1, 0, 'f'},
+    {"fake-per",      1, 0, 'G'},
     #ifdef __linux__
     {"md5sig",        0, 0, 'S'},
     #endif
@@ -1102,6 +1106,14 @@ int parse_args(int argc, char **argv)
             }
             break;
             
+        case 'G':
+            val = strtol(optarg, &end, 0);
+            if (val < 0 || val > INT_MAX || *end)
+                invalid = 1;
+            else
+                dp->fake_per = val;
+            break;
+            
         case 't':
             val = strtol(optarg, &end, 0);
             if (val <= 0 || val > 255 || *end) 
@@ -1131,7 +1143,12 @@ int parse_args(int argc, char **argv)
                     case 'o': 
                         dp->fake_mod |= FM_ORIG;
                         break;
-                    case 'm': 
+                    case 'm':
+                        if (!strncmp(end + 1, "irror", 5)) {
+                            dp->fake_mod |= FM_MIRROR;
+                            end += 6;
+                            break;
+                        }
                         if ((end = strchr(end, '='))) {
                             val = strtol(end + 1, &end, 0);
                             if (!(val > INT_MAX || (*end && *end != ','))) {
@@ -1139,7 +1156,24 @@ int parse_args(int argc, char **argv)
                                 break;
                             }
                         }
-                        __attribute__((fallthrough));
+                        invalid = 1;
+                        continue;
+                    case 'd':
+                        if (!strncmp(end + 1, "upsid", 5)) {
+                            dp->fake_mod |= FM_DUPSID;
+                            end += 6;
+                            break;
+                        }
+                        invalid = 1;
+                        continue;
+                    case 'p':
+                        if (!strncmp(end + 1, "adencap", 7)) {
+                            dp->fake_mod |= FM_PADENCAP;
+                            end += 8;
+                            break;
+                        }
+                        invalid = 1;
+                        continue;
                     default:
                         invalid = 1;
                         continue;
