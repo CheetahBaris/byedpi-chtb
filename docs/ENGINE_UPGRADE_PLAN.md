@@ -1,0 +1,242 @@
+# План апгрейда движка ciadpi — рабочий документ
+
+Плавающий файл для переноса решений и этапов между сессиями.
+Анализ «ciadpi vs b4»: `docs/CIADPI_ENGINE_UPGRADE.md` (commit 8067272).
+Ресёрч zapret — ниже, §2.
+
+## 0. Текущее состояние (на 2026-12-18)
+
+- Ветка `autopilot-b4-style`; HEAD `8067272` (docs-анализ), ранее `ee742dd` (v2.0.17/37).
+- Release APK (подписан локальным ключом) установлен на устройстве b02d55cd (Redmi, MIUI V816).
+- Движок: сабмодуль `app/src/main/cpp/byedpi` → `https://github.com/hufrea/byedpi.git`,
+  gitlink `ba53229`, рабочее дерево чистое, локальных изменений нет. VERSION `17.3`.
+- Движок НЕ менялся. Kotlin-сторона Lab работает.
+- **Решение (2026-12-18):** изменения движка — через **форк на GitHub** (вариант B, §3).
+  Старт работ отложен: пользователь будет ревьюить план вручную.
+
+## 1. Ограничения (не обсуждаются)
+
+1. **Не сломать работающее:** все новые флаги — opt-in; при значениях по умолчанию
+   поведение байт-в-байт как в 17.3 (никаких новых веток в горячем пути).
+2. **Android без рута:** SOCKS5-прокси в userspace, нет NFQUEUE/raw-сокетов.
+   «Ядерные» техники b4 (incoming/dup/syn-fake/ipfrag/desync-RST) непереносимы —
+   зафиксировано в `StrategyFamilies.kt` и `B4_DISCOVERY_RESEARCH.md` §11.
+3. Сборка: JDK 21 (`$env:JAVA_HOME="$env:USERPROFILE\.jdks\corretto-21.0.13"`),
+   `:app:assembleRelease` (системный Java 25 ломает Gradle 8.14.3).
+4. Не коммитить артефакты: `ui*.xml`, `lab-backup.ab`, `lab-log-extracted.txt`.
+5. Вся работа с движком — на ветке `engine-upgrade`; перед стартом — тег baseline.
+
+## 2. Ресёрч zapret для Android (2026-12-18)
+
+Источники: README `bol-van/zapret` (master, вкл. секции Android и tpws),
+`bol-van/zapret2` (README, nfqws2). Лицензии: zapret — **MIT** (при заимствовании
+кода/шаблонов — атрибуция), ciadpi — MIT (hufrea), приложение — GPLv3. Конфликтов нет.
+
+### 2.1 zapret на Android без рута — что это
+
+- README §Android (дословно): «Без рута забудьте про nfqws и tpws в режиме
+  transparent proxy. **tpws будет работать только в режиме `--socks`**.» Ядра Android
+  имеют NFQUEUE (nfqws работает под рутом), стоковые ядра без ipset. Рекомендуются
+  бинарники под bionic, gid 3003 (AID_INET).
+- **Вывод:** userspace-путь zapret на Android = `tpws --socks` — ровно та же
+  архитектура, что у ciadpi (локальный SOCKS-прокси без перенаправления трафика).
+  Значит переносимое из zapret = набор техник tpws + идеи nfqws, реализуемые в userspace.
+
+### 2.2 Что есть у tpws, чего нет у ciadpi (переносимо)
+
+| Возможности tpws | Суть | У ciadpi | Вердикт |
+|---|---|---|---|
+| `--split-pos=N\|-N\|marker+N` | **несколько** сплит-позиций + маркеры (относительные: `midsld`, `method+2`) | `-s` одна числовая позиция | **M9** |
+| `--fix-seg=<ms>` | ждать освобождения буфера отсылки перед следующей частью: Linux **склеивает** части, если SNDBUF не пуст; при >2 сплитах бывает «segmentation failed»; fix-seg ждёт до N мс (Linux ≥4.6) | гарантии нет | **в M2/M3**: надёжность сплитов |
+| `--tamper-start/--tamper-cutoff` | ограничить «дурение» байтовым диапазоном / номером блока потока | **нет** (grep по движку: ни cutoff/tamper/window) | **M7** |
+| `--mss=<int>` | TCP_MAXSEG. Оговорки из README: осмысленно против DPI, парсящего сертификат TLS1.2; **для TLS1.3-сайтов хуже**; «существенно снижает скорость»; только Linux; MSS идёт в SYN → выставлять ДО connect | нет | **M5**, понижен в «последнее средство» |
+| `--hostlist-auto` + `--hostlist-auto-fail-threshold/time` | автообучение: 3 похожих на блокировку провала за 60 с → хост в лист дурения | `-H` статичный лист; обучение живёт во внешнем Lab (winners-cache) | синергия: вердикты Lab → host-оверрайды `-H`; сейчас не в движок |
+| HTTP-мутации: `--hostcase/--hostspell/--hostdot/--hosttab/--hostnospace/--hostpad/--domcase/--methodspace/--methodeol/--unixeol` | ~10 мутаций HTTP-заголовка; `--hostpad` — паддинг-хедеры перед `Host:` против реассемблинга DPI с буфером 4K/8K | `-M mod-http`: только `hcsmix, dcsmix, rmspace` (3) | **M8** |
+| `--skip-nodelay` | скрытие факта VPN через MTU (анти-детект, не обход) | нет | заметка на будущее |
+| `--ipcache-hostname` | кэш IP→host для «нулевой фазы» в socks-режиме | не нужен: SOCKS5 передаёт домен (ATYP=domain) — host движку известен до connect | — |
+| `--tlsrec` (оговорки) | ломает сайты через мидлбоксы (CDN/DDoS-щиты); в РФ работает только с TLS1.3 (сертификат в ServerHello открыт); мин. смещение 6 | `-r` есть | guardrail для Lab: tlsrec — высокорисковый параметр, мерить success rate |
+| `--disorder` | тот же трюк TTL=1 через пакет: порядок `2 4 6 1 3 5`; первая ретрансмиссия Linux ~200 мс; oob+disorder только на Linux | `-d`, `-o/-q` есть | эквивалентность подтверждена |
+
+Техническая заметка tpws про сегментацию (важна для M2/M3/M9): на прикладном уровне
+нет гарантированного способа заставить ядро отправить блок ровно порезанным —
+раздельные `send()` при пустом SNDBUF и TCP_NODELAY работают надёжно, но Linux может
+склеить мелкие соседние части. Практика: 1 сплит стабилен, проблемы начиная с 2
+(на каких-то системах до 8). Отсюда требование к M2: части не делать слишком мелкими
+и соседними, ограничивать число.
+
+### 2.3 nfqws / nfqws2 (root) — берём концепции, не код
+
+- nfqws `--dpi-desync-repeats=N` (каждый генерируемый пакет N раз) — валидация M2.
+- nfqws `--dpi-desync-fake-tls-mod=rnd,rndsni,sni=<sni>,dupsid,padencap` — дешёвые
+  модификаторы фейкового CH: `dupsid` = скопировать SessionID из реального CH,
+  `padencap` = добить фейк расширением (другой размер). В M1/M2 — как опции.
+- nfqws `--dpi-desync-autottl=delta:min-max` — auto-TTL; у ciadpi `-t` фиксированный
+  → вариант для Lab-сетки, не в движок сейчас.
+- nfqws per-protocol фейки (quic, wireguard, stun, dht, discord) → M6 (UDP-фон).
+- `--dpi-desync-split-seqovl` — b4-семейство seq-overlap; переносимо только как
+  userspace-аналог (перекрытие seq в сплите) — отложено, потенциально M10.
+- **zapret2 (nfqws2, только root):** стратегии = Lua-программы; типы payload
+  (`tls_client_hello`, `quic_initial`, …); ranges `--in-range/--out-range` со
+  счётчиками n/d/b/s; автосегментация по MSS; блобы — произвольные фейки.
+  Философски близко к нашему AI Lab (стратегия-как-программа). Для ciadpi — только
+  источник идей: payload-типы (M7), ranges (M7), сегментация по MSS (M5).
+- zapret2 `fake_default_tls`: SNI рандомизируется один раз при старте + поле
+  `random` — подтверждает направление M1/M2: шаблонный фейк обязан хотя бы
+  рандомизировать SNI/Random (у ciadpi `-n` это делает, но сам шаблон —
+  статичный wikipedia-CH и остаётся глобальным отпечатком).
+- Находка `tcp_ts_up` (порядок TCP-опций: timestamp первым → Linux отбрасывает
+  пакеты с валидным seq и невалидным ack) — ядерный факт, в userspace неприменим,
+  записать в заметки.
+
+### 2.4 Итог ресёрча
+
+Архитектурный потолок подтверждён ещё раз: весь «переносимый» zapret — это tpws,
+т.е. userspace-техники, которые ciadpi уже во многом имеет (split/disorder/oob/
+tlsrec/TTL/fake). Реально новые для нас вещи: **надёжность сплитов (fix-seg),
+окно дурения (tamper cutoff), маркерные позиции, расширенные HTTP-мутации,
+модификаторы фейка (dupsid/padencap), повторы фейка (repeats)** — всё это вошло
+в план как M2.5/M7/M8/M9 и усиление M1/M2.
+
+## 3. Хранение изменений движка: форк или вендоринг — РЕШЕНИЕ НА ПОДХОДЕ
+
+Факты: `app/src/main/cpp/byedpi` — сабмодуль (gitlink `160000`) на апстрим
+`hufrea/byedpi`, дерево чистое. `gh` CLI не установлен. Сабмодуль hev-socks5-tunnel
+не трогаем.
+
+| Вариант | Плюсы | Минусы |
+|---|---|---|
+| **A. Вендоринг (рекомендуется)** | одна история/репозиторий, лёгкий revert, нет зависимости от GitHub, CMakeLists не меняется (те же пути), работает офлайн | нет авто-синка с апстримом (мы всё равно сильно отклоняемся) |
+| **B. Форк на GitHub** | чистое разделение, возможен sync с апстримом, можно contribute back | нужен аккаунт GitHub (gh нет → web UI или установка gh+auth); 2 коммита на каждое изменение (сабмодуль + gitlink); возня с сабмодулями на Windows |
+| C. Оставить как есть (грязный сабмодуль) | — | изменения теряются при `submodule update`, невоспроизводимо — **неприемлемо** |
+
+**Шаги варианта A** (отдельный подготовительный коммит, обратим через `git revert`):
+1. Скопировать `app/src/main/cpp/byedpi` (без вложенного `.git`) во временную директорию.
+2. `git submodule deinit -f app/src/main/cpp/byedpi`.
+3. `git rm -f app/src/main/cpp/byedpi` (убирает gitlink).
+4. Удалить секцию `submodule.byedpi` из `.gitmodules` (файл удалить, если опустеет).
+5. Вернуть файлы на место, `git add app/src/main/cpp/byedpi`.
+6. Коммит «chore(engine): vendor byedpi sources (de-submodule)».
+7. Верификация: `assembleRelease` (JDK 21) → установка на устройство → smoke
+   (приложение запускается, baseline-стратегия работает, журнал пишется).
+8. Откат: `git revert` коммита + `git submodule update --init`.
+
+**Решение пользователя (2026-12-18): вариант B — форк на GitHub.**
+
+**Шаги варианта B (выбран):**
+1. Создать форк `hufrea/byedpi` в аккаунте пользователя:
+   - через web UI: https://github.com/hufrea/byedpi → Fork; **или**
+   - установить `gh` CLI (сейчас не установлен): `winget install --id GitHub.cli`,
+     затем `gh auth login`, `gh repo fork hufrea/byedpi --clone=false`.
+2. В основном репозитории: `git config -f .gitmodules submodule.byedpi.url
+   https://github.com/<USER>/byedpi.git`, затем `git submodule sync
+   app/src/main/cpp/byedpi`, закоммитить `.gitmodules`.
+3. Внутри сабмодуля: `git remote rename origin upstream` (hufrea станет `upstream`),
+   `git remote add origin https://github.com/<USER>/byedpi.git`.
+4. Цикл изменений движка дальше: ветка в сабмодуле → коммит → `git push origin` (в форк)
+   → обновить gitlink в основном репозитории (`git add app/src/main/cpp/byedpi`) → коммит.
+5. Синк с апстримом при необходимости: `git fetch upstream`, merge/rebase в сабмодуле.
+
+**Форк создан (2026-12-18):** `https://github.com/CheetahBaris/byedpi-chtb.git`,
+локально: `C:\Users\CheetahBaris\source\repos\byedpi-chtb` (ветка `main`, HEAD `97bdf6b`).
+Шаг B.1 выполнен; остаются B.2–B.5 (URL в `.gitmodules`, remotes внутри сабмодуля).
+В форке создан и закоммичен (без push) `AGENTS.md` — бриф для сессий, работающих
+в каталоге форка (цели, ограничения, план, первые шаги). Установлена Visual Studio
+2026 (18.13.2) — для нативной отладки логики движка (`Makefile`, цель `windows`).
+
+**Новый открытый вопрос Фазы 0 — базовый коммит:** `main` форка (`97bdf6b`) опережает
+закреплённый в приложении baseline `ba53229` на 13 коммитов апстрима hufrea
+(`--rst`, `ssl_err: handle only bad message`, `Fix Windows build`,
+`Take CONNECT target from the request line`, `bind addr for each group`,
+`Separate TCP and TLS timeout` и др.; diff: 9 файлов, +296/−127). Решить, от какого
+коммита ветвить `engine-upgrade`: от `main` (рекомендуется — подхватить фиксы
+апстрима; затем обновить gitlink в приложении и заново верифицировать baseline)
+или от `ba53229` (точное соответствие v2.0.17).
+Вариант A (вендоринг) остаётся запасным, если форк по какой-то причине невозможен.
+
+## 4. Обновлённый список предложений M1–M9
+
+| # | Что | Источник идеи | Приоритет | Фаза |
+|---|---|---|---|---|
+| M1 | Fake-mirror: клон реального CH (randomize + смена SNI + dupsid/padencap) вместо шаблона wikipedia | b4 fake-mirror + zapret2 tls_mod | высокий | 1 |
+| M2 | Fake per segment (ghost перед каждой частью, repeats-лимит) | b4 multidisorder-combo + nfqws repeats | высокий | 1 |
+| M7 | Tamper-window: ограничение дурения диапазоном байт/пакетов | zapret tamper-start/cutoff, zapret2 ranges | средний | 2 |
+| M3 | Seg-delay: паузы между частями (round 1) | b4 Seg2Delay | средний | 2 |
+| M4 | Auto-триггер `ret` по ретрансмиссиям (TCP_INFO) | b4 analyzeFailure | средний | 2 |
+| M2.5 | fix-seg: ожидание освобождения SNDBUF между частями | zapret --fix-seg | средний | 2 |
+| M5 | `--mss` (TCP_MAXSEG до connect) — только Lab-эксперимент, порт 443 | zapret --mss (с оговорками) | низкий | 3 |
+| M6 | `--udp-bg`: QUIC Initial-подобный пакет с SNI соединения по таймеру | zapret fake-quic (шаблон из files/fake, MIT) | низкий | 3 |
+| M8 | Расширение mod_http (hostdot/hosttab/pad/domcase/method-варианты) | zapret tpws HTTP-мутации | низкий | 3 |
+| M9 | Маркерные и множественные split-позиции | zapret split-pos markers | низкий | 3 |
+
+## 5. Этапы: что и в каких файлах меняем
+
+### Фаза 0 — подготовка (нулевой риск для движка)
+- 0.1 `git checkout -b engine-upgrade` от `autopilot-b4-style`; тег `baseline-engine-17.3`.
+- 0.2 Хранение движка: вариант A (вендоринг) или B (форк) по решению §3. Коммит + верификация (см. шаги A.1–A.7).
+- 0.3 Baseline-снимок для A/B: текущие winners (Мегафон/LTE: `-X -I 0.0.0.0 -s1+s -d3+s -o2 -r-5+se -a1`), результаты Lab записать в §7 этого файла.
+
+### Фаза 1 — M1 + M2 (основная польза)
+Файлы движка:
+- `params.h`: поля `fake_mode` (FM_MIRROR), `fake_per`, `fake_repeats`, опции dupsid/padencap в `fake_mod`.
+- `desync.c`: `get_tcp_fake` — ветка FM_MIRROR (копия реального CH → `randomize_tls` → `change_tls_sni` → dupsid/padencap); в `desync()` пути DESYNC_FAKE — `send_fake()` перед каждой частью с лимитом числа повторов; fallback на шаблон при нераспознанном CH.
+- `main.c`: разбор `-Q mirror`, новых флагов fake-per/repeats, help-текст, VERSION `17.3` → `17.4`.
+Файлы Kotlin:
+- `StrategyArgs.kt` — парсинг/валидация новых флагов (аддитивно, старые стратегии парсятся идентично);
+- `StrategyFamilies.kt` — шаблоны FAKE_MIRROR / FAKE_PER_SEG, учёт новых полей в `keyOf`/`configsAreSimilar`;
+- `PromptBuilder.kt` — секция синтаксиса: новые флаги + rationale для LLM;
+- `assets/lab_strategies.txt` — стартовые пресеты с новыми техниками.
+Верификация: юнит-тесты парсинга (регрессия WinnersCache/LabVerdicts) → `assembleRelease` → установка → A/B на устройстве (baseline vs +M1 vs +M1+M2): success rate, KB/s, confirm 3/3; длинная сессия (видео) — throughput после round 1 не проседает; тег `phase1-ok`.
+
+### Фаза 2 — M7 + M3 + M4 + M2.5 (надёжность и самолечение)
+- M7: `--tamper-window <bytes|packets>` — после окна дурение отключается (passthrough); по умолчанию выключено.
+- M3: `--seg-delay pos:ms` — пауза перед отправкой части (round 1).
+- M2.5: `--fix-seg <ms>` — ожидание освобождения SNDBUF между частями (реализация через краткий wait/poll в desync-цикле, только round 1; выключено по умолчанию).
+- M4: триггер `ret` — опрос `TCP_INFO` (`tcpi_retransmits`, `tcpi_rto`) в `on_timeout`/`extend.c`; `-A ...,ret=N` (порог, по умолчанию выключено); смена auto-группы на месте.
+Верификация: та же цепочка; отдельная проверка M4 на реальных потерях LTE (ложные срабатывания ≤ порога); тег `phase2-ok`.
+
+### Фаза 3 — M5 + M6 + M8 + M9 (эксперименты через Lab-sweep)
+- M5: `--mss <bytes>` в `connect_hook` (`extend.c:597`, вызывается до connect — MSS попадёт в SYN; проверено по коду); по умолчанию выключено; в Lab — профиль только для 443.
+- M6: `--udp-bg <sec>` — таймер conev → `desync_udp()`; шаблон QUIC Initial из zapret `files/fake` (MIT — атрибуция в комментарии к файлу) с подстановкой SNI.
+- M8: `packets.c::mod_http` — новые режимы (hostdot/hosttab/hostpad/domcase/method-варианты), разбор в `main.c` (`-M` список).
+- M9: маркерные позиции в `-s` (`marker+N`: середина SNI, конец хоста и т.п.) + несколько позиций за один флаг.
+Верификация: только через Lab-sweep на устройстве; каждая техника включается в стратегию явно; тег `phase3-ok`.
+
+### Релиз
+- VERSION движка 17.4 (после фазы 1), app version 2.0.18 (38);
+- полный регресс baseline-winners в Lab; старые стратегии работают без изменений;
+- релиз-сборка `assembleRelease` + установка на устройство.
+
+## 6. Правила «не сломать работающее» (гейты верификации)
+
+1. Новые флаги по умолчанию выключены; при дефолтах — исполняемый путь идентичен 17.3.
+2. Регрессия парсинга: все существующие стратегии из `lab_strategies.txt` и winners-кэш парсятся байт-в-байт как раньше.
+3. Сборка движка без новых предупреждений (`-Wall -Wextra -pedantic`).
+4. Каждая фаза: `assembleRelease` → установка → smoke → A/B (success rate + KB/s, confirm 3/3) → тег.
+5. Откат: `git revert` коммита фазы; baseline-движок всегда восстановим из тега.
+6. Ничего не пушим без явной команды пользователя.
+
+## 7. Журнал сессий
+
+### 2026-12-18, сессия 1 (research)
+- Сделан анализ ciadpi vs b4 → `docs/CIADPI_ENGINE_UPGRADE.md` (commit `8067272`).
+- Проведён ресёрч zapret/zapret2 → §2 этого файла. Ключевое: на Android без рута
+  работает только tpws `--socks` (= наша архитектура); переносимы fix-seg, tamper
+  cutoff, маркеры, HTTP-мутации, модификаторы фейка, повторы фейка.
+- Установлено: движок — чистый сабмодуль на `hufrea/byedpi`; `gh` CLI не установлен;
+  licenses: zapret MIT / ciadpi MIT / app GPLv3.
+- Составлен план (§3–§6). Код движка не тронут.
+- **Решение пользователя (2026-12-18):** хранение изменений движка — **форк на GitHub**
+  (вариант B, §3). Старт работ — **отложен** до ручного ревью плана.
+- **Следующий шаг (после команды пользователя):** Фаза 0 → шаг B.1 (создание форка;
+  предварительно уточнить имя аккаунта/форка GitHub), затем ветка `engine-upgrade` + тег
+  `baseline-engine-17.3` + baseline-снимок winners. Код движка до этого не трогать.
+
+### 2026-12-18, сессия 2 (форк готов)
+- Пользователь создал форк `CheetahBaris/byedpi-chtb` и склонировал его в
+  `C:\Users\CheetahBaris\source\repos\byedpi-chtb`; также установил Visual Studio 2026.
+- Обнаружено: `main` форка (`97bdf6b`) на 13 коммитов впереди baseline приложения
+  (`ba53229`) — зафиксирован как открытый вопрос Фазы 0 (§3).
+- В форке записан `AGENTS.md` (бриф сессии: цели, ограничения, M1–M9, базовый коммит,
+  репозитории/сборки, цикл «движок → приложение», первые шаги) — commit `a0170e4`.
+  `.vs/` добавлен в `.gitignore`. Доработки будут вестись в отдельной сессии по этому пути.
+- Код движка не тронут. Осталось: выбор базового коммита → Фаза 0 (по команде).
