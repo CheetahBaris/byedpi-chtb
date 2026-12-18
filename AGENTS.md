@@ -110,29 +110,27 @@
    (success rate + KB/s, confirm 3/3) → тег `phaseN-ok`.
 6. Обновить журнал сессий (§7) в `ENGINE_UPGRADE_PLAN.md` (app-репозиторий).
 
-## Состояние (на 2026-12-18, сессия 4)
+## Состояние (на 2026-12-18, сессия 5)
 
-- Ветка `engine-upgrade`, HEAD `15838cf` (M1+M2, VERSION 17.4), тег
-  `baseline-engine-17.3`. Рабочее дерево чистое. **На GitHub ничего не пушено.**
-- Код движка изменён: `params.h`, `conev.h` (ghost_sent), `packets.c/h`
-  (padencap_tls), `desync.c` (mirror-ветка + ghost per part), `extend.c`
-  (сбросы), `main.c` (`-G/--fake-per`, `-Q mirror,dupsid,padencap`, help),
-  `README.md`. NDK-верификация пройдена (clang 18, aarch64-linux-android24,
-  `-Wall -Wextra -pedantic`, новых предупреждений нет).
-- Ресёрч-раунд завершён: аудит PR/issues апстрима (#431 wake-pipe, #428 HRR,
-  #385 validate, #408 CVE→-Y, #424 не-HTTP; #417/#427 уже в базе), механики
-  TTL/detect/кэш проверены по коду. Находки: resume-bug в `desync()` (part_sent
-  присваивается до проверки результата отправки — НЕ исправлен, ждёт отдельного
-  решения), `-Y` без root может не работать (CVE-2026-53236).
-  Детали: `ENGINE_UPGRADE_PLAN.md` §4.1 и §7 сессия 4;
-  `CIADPI_ENGINE_UPGRADE.md` §8.
-- Создан `docs/STRATEGY_GUIDE_COMPACT.md` — компактный гайд для локальной 4B-модели
-  (на английском — экономия токенов; аргументы, диагностика, подбор, фильтрация
-  по эффективности; словарь = `StrategyArgs.kt`).
-- **Не сделано:** Kotlin-интеграция новых флагов в app-репо (остаток Фазы 1:
-  `StrategyArgs` не знает `-G`, regex `-Q` пропускает только r/o/msize);
-  верификация на устройстве (assembleRelease → установка → A/B → `phase1-ok`);
-  решения по W1 (backport wake-pipe) и B1 (resume-bug).
+- Ветка `engine-upgrade`, VERSION **17.5** (M1+M2 + фиксы B1/W1), теги
+  `baseline-engine-17.3` и `v17.5`. Ветка и теги **запушены в origin (форк)**
+  по команде пользователя (сессия 5). CI: `.github/workflows/build.yml`
+  (Android aarch64 CLI+so, Linux x86_64; на `v*` — GitHub Release).
+- Код движка: сессия 3 — M1/M2 (`params.h`, `conev.h`, `packets.c/h`, `desync.c`,
+  `extend.c`, `main.c`, README); сессия 5 — **B1** (resume-bug в `desync()`:
+  `part_sent` перенесён после валидации `s`) и **W1** (wake-pipe backport PR
+  hufrea/byedpi#431 + `on_cancel` будит воркер; `wake_fd` для JNI — в app-репо).
+  NDK-верификация пройдена для обеих сессий (бинарь + shared lib, новых
+  предупреждений нет).
+- Ресёрч-раунд (сессия 4): PR-аудит апстрима, TTL/detect/кэш по коду, находки;
+  `docs/STRATEGY_GUIDE_COMPACT.md` (гайд для 4B, на английском).
+- **План интеграции 17.5 в app-репо:** `docs/ENGINE_INTEGRATION_PLAN.md`
+  (копия в docs app-репо + AGENTS.md app-репо для новой сессии). Integration
+  выполняется ОТДЕЛЬНОЙ сессией в ByeByeDPI-x-tg-ai — не в этой.
+- **Не сделано:** интеграция в app-репо (gitlink на форк, Kotlin-флаги:
+  `StrategyArgs` не знает `-G`, regex `-Q` только r/o/msize; JNI-запись в
+  `wake_fd`; гайд 4B; гейты → тег `phase1-ok`); кандидаты движка М11/M4/M3/
+  M2.5/M7/M10 — Фаза 2.
 - Полевые winners (Мегафон/LTE): `-X -I 0.0.0.0 -s1+s -d3+s -o2 -r-5+se -a1`;
   `-d 1` на мобильных сетях запрещён (всегда фейлится).
 - Лицензии: ciadpi — MIT (hufrea), zapret — MIT (атрибуция при заимствовании),
@@ -140,16 +138,13 @@
 
 ## Первые шаги в новой сессии
 
-1. Прочитать `docs/ENGINE_UPGRADE_PLAN.md` (§0 состояние, §7 сессия 4) и
-   `docs/CIADPI_ENGINE_UPGRADE.md` §8.
-2. Здесь: `git status`, `git log --oneline -4` — HEAD `15838cf` (или более
-   свежий docs-коммит), ветка `engine-upgrade`, дерево чистое.
-3. **Завершить Фазу 1** (код движка готов): Kotlin-интеграция в app-репо
-   (`StrategyArgs.kt`: `-G` + новые `-Q`; `StrategyFamilies.kt`: семейства
-   FAKE_MIRROR/FAKE_PER + keyOf; `PromptBuilder.kt`; `lab_strategies.txt`) →
-   NDK-сборка → `assembleRelease` → установка → smoke → A/B (baseline vs +M1
-   vs +M1+M2, confirm 3/3) → тег `phase1-ok`.
-4. Затем **Фаза 2** (M7+M3+M4+M2.5, плюс M11 HRR и M10 советчик) и малые фиксы:
-   W1 (wake-pipe backport), B1 (resume-bug) — каждый отдельно, с тестом на
-   устройстве.
-5. Код не трогать без команды пользователя; на GitHub не пушить.
+1. Прочитать `docs/ENGINE_INTEGRATION_PLAN.md` (план интеграции 17.5 в app-репо)
+   и `docs/ENGINE_UPGRADE_PLAN.md` (§0, §7 сессия 5).
+2. Здесь: `git status`, `git log --oneline -6` — ветка `engine-upgrade`,
+  VERSION 17.5 в `main.c`, дерево чистое, origin содержит ветку и теги.
+3. Работа с движком в этой сессии НЕ планируется (интеграция — в app-репо).
+   Если пользователь просит правки движка — кандидат №1: M11 (HRR re-desync,
+   дизайн + PR #428), далее M4/M3/M2.5/M7/M10 (план §4, дизайны в
+   `CIADPI_ENGINE_UPGRADE.md` §8).
+4. На GitHub не пушить без явной команды пользователя (ветка/теги уже запушены —
+   это была команда сессии 5).

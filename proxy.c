@@ -46,8 +46,43 @@
 
 int server_fd, res_fds[RFD_COUNT];
 
+#ifndef _WIN32
+/*
+ * Wake pipe (backport of hufrea/byedpi PR #431). The worker thread blocks
+ * in epoll_wait; closing or shutting down the listening fd alone does NOT
+ * wake it when the interest list is otherwise idle, so the worker (and the
+ * "running" flag on the embedding side) could stay alive forever and every
+ * later start died with "proxy already running" until the process was
+ * restarted. Writing one byte to the write end always produces an EPOLLIN
+ * event that ends the loop. The write end is published in wake_fd for the
+ * embedder (JNI stop/force-close, signals):
+ *     write(wake_fd, "w", 1);
+ * The read end is pool-owned: del_event (on_wake returns -1) or
+ * destroy_pool close it exactly once on every exit path, so the cleanup in
+ * start_event_loop must NOT close it again (a second close races with fd
+ * number reuse).
+ */
+int wake_fd = -1;
+
+static int on_wake(struct poolhd *pool, struct eval *val, int et) {
+    char buf[64];
+    (void) et;
+    while (read(val->fd, buf, sizeof(buf)) > 0) {}
+    pool->brk = 1;
+    return -1;
+}
+#endif
+
 static void on_cancel(int sig) {
     shutdown(server_fd, SHUT_RDWR);
+#ifndef _WIN32
+    /* Wake the worker's epoll_wait deterministically (see wake_fd above).
+     * write() is async-signal-safe; no-op before start_event_loop. */
+    if (wake_fd >= 0) {
+        char w = 'w';
+        write(wake_fd, &w, 1);
+    }
+#endif
 }
 
 static int accept_close(int fd)
@@ -1090,10 +1125,36 @@ int start_event_loop(int srvfd)
         close(srvfd);
         return -1;
     }
+#ifndef _WIN32
+    /* Wake pipe so the embedder (JNI stop/force-close, signals) can end this
+     * loop even when epoll_wait would otherwise block forever (see wake_fd
+     * above). If the pipe or add_event fails, fall back to the old behaviour
+     * (wake_fd stays -1, writes are no-ops). */
+    int wake_pair[2] = {-1, -1};
+    if (pipe(wake_pair) == 0) {
+        fcntl(wake_pair[0], F_SETFL, O_NONBLOCK);
+        if (add_event(pool, &on_wake, wake_pair[0], POLLIN)) {
+            wake_fd = wake_pair[1];
+        } else {
+            close(wake_pair[0]);
+            close(wake_pair[1]);
+        }
+    }
+#endif
     loop_event(pool);
     
     LOG(LOG_S, "exit\n");
     destroy_pool(pool);
+#ifndef _WIN32
+    /* Unpublish before closing so an embedder write cannot hand a stale
+     * write-end to a fd number that was already reused. The read end was
+     * already closed by del_event/destroy_pool (pool-owned). */
+    int wfd = wake_fd;
+    wake_fd = -1;
+    if (wfd >= 0) {
+        close(wfd);
+    }
+#endif
     return 0;
 }
 

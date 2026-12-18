@@ -1,0 +1,111 @@
+name: build
+
+# Сборка движка ciadpi (форк byedpi-chtb).
+# Артефакты:
+#   - ciadpi-aarch64        — CLI-бинарь для Android 5.0+ (adb shell), логи в stderr;
+#   - libbyedpi-aarch64.so  — shared lib с логированием в logcat (ANDROID_APP),
+#                             production-эквивалент (без JNI-обвязки приложения);
+#   - ciadpi                — Linux x86_64 (для десктоп-тестов).
+# На тегах v* дополнительно создаётся GitHub Release с этими файлами.
+
+on:
+  push:
+    branches: [main, engine-upgrade]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android-aarch64:
+    name: Android aarch64 (NDK clang)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Locate NDK (preinstalled on runner)
+        run: |
+          set -eu
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          NDK="$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -z "${NDK:-}" ] || [ ! -d "$NDK" ]; then
+            echo "NDK not found under $SDK/ndk" >&2
+            exit 1
+          fi
+          echo "NDK_DIR=$NDK" >> "$GITHUB_ENV"
+          echo "Using NDK: $NDK"
+
+      - name: Build CLI + shared lib
+        run: |
+          set -eu
+          CLANG="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          SYSROOT="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          SRC="packets.c main.c conev.c proxy.c desync.c mpool.c extend.c"
+          FLAGS="--target=aarch64-linux-android24 --sysroot=$SYSROOT -D_DEFAULT_SOURCE -I. -std=c99 -O2 -Wall -Wno-unused -Wextra -Wno-unused-parameter -pedantic"
+          # shellcheck disable=SC2086
+          $CLANG $FLAGS -o ciadpi-aarch64 $SRC
+          # shellcheck disable=SC2086
+          $CLANG $FLAGS -DANDROID_APP -fPIC -shared -o libbyedpi-aarch64.so $SRC -llog
+          ls -l ciadpi-aarch64 libbyedpi-aarch64.so
+          file ciadpi-aarch64 libbyedpi-aarch64.so || true
+
+      - name: Smoke check (version string in binary)
+        run: |
+          set -eu
+          strings ciadpi-aarch64 | grep -E '^17\.[0-9]+$' | head -1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: byedpi-android-aarch64
+          path: |
+            ciadpi-aarch64
+            libbyedpi-aarch64.so
+          if-no-files-found: error
+
+  linux-x86_64:
+    name: Linux host x86_64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (make)
+        run: |
+          set -eu
+          make ciadpi
+          ls -l ciadpi
+
+      - name: Smoke check (-v prints version, exit code 1 by design)
+        run: |
+          set -eu
+          out="$(./ciadpi -v 2>&1 || true)"
+          echo "$out"
+          echo "$out" | grep -E '^17\.[0-9]+$'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: byedpi-linux-x86_64
+          path: ciadpi
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release (v* tags)
+    needs: [android-aarch64, linux-x86_64]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          files="$(find dist -type f)"
+          echo "Release files:"; echo "$files"
+          gh release create "$GITHUB_REF_NAME" $files \
+            --title "ciadpi $GITHUB_REF_NAME" \
+            --notes "Сборка движка из тега $GITHUB_REF_NAME. Android aarch64: CLI + libbyedpi.so (ANDROID_APP/logcat). Linux x86_64: CLI."

@@ -690,7 +690,6 @@ ssize_t desync(struct poolhd *pool,
         }
         LOG(LOG_S, "split: pos=%ld-%ld (%zd), m: %s\n", lp, pos, s, demode_str[part.m]);
         }
-        val->pair->part_sent = curr_part;
 
         if (s == ERR_WAIT) {
             set_timer(pool, val, params.await_int, TV_DELAY);
@@ -707,7 +706,13 @@ ssize_t desync(struct poolhd *pool,
             LOG(LOG_E, "%zd != %ld\n", s, pos - lp);
             return lp + s - offset;
         }
-        
+        /* The part is fully sent — only now is it safe to remember it.
+         * Assigning part_sent before checking s (EAGAIN / partial send /
+         * ERR_WAIT) made the resume treat this part as already sent and
+         * lose its bytes: the remaining part of the stream would never
+         * reach the server (connection hangs or TLS fails on retry). */
+        val->pair->part_sent = curr_part;
+
         if (sock_has_notsent(sfd) 
                 || (params.wait_send 
                     && curr_part > part_skip)) {

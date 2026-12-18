@@ -4,24 +4,28 @@
 Анализ «ciadpi vs b4»: `docs/CIADPI_ENGINE_UPGRADE.md` (commit 8067272).
 Ресёрч zapret — ниже, §2.
 
-## 0. Текущее состояние (на 2026-12-18, сессия 4)
+## 0. Текущее состояние (на 2026-12-18, сессия 5)
 
 - Этот репозиторий (форк `CheetahBaris/byedpi-chtb`): ветка `engine-upgrade`,
-  HEAD `15838cf` (M1+M2, VERSION 17.4), родитель `d541b3b`, тег `baseline-engine-17.3`.
-  Рабочее дерево чистое. На GitHub ничего не пушено (политика: только по явной команде).
-- **Код движка изменён:** M1 (`-Q mirror,dupsid,padencap`) и M2 (`-G/--fake-per`)
-  реализованы; NDK-верификация пройдена (clang 18, aarch64-linux-android24,
-  `-Wall -Wextra -pedantic`, новых предупреждений нет). Подробности — §7, сессия 3.
+  VERSION **17.5** (M1+M2 + фиксы B1/W1), теги `baseline-engine-17.3` и `v17.5`.
+  Ветка запушена в origin (форк) по команде пользователя (сессия 5); CI
+  `.github/workflows/build.yml` собирает артефакты (Android aarch64 CLI+so,
+  Linux x86_64) и на тегах `v*` создаёт GitHub Release.
+- **Код движка:** M1 (`-Q mirror,dupsid,padencap`) и M2 (`-G/--fake-per`) — сессия 3;
+  B1 (resume-bug в `desync()`) и W1 (wake-pipe, backport PR hufrea/byedpi#431) —
+  сессия 5. NDK-верификация пройдена для обеих сессий (clang 18,
+  aarch64-linux-android24, `-Wall -Wextra -pedantic`, новых предупреждений нет;
+  проверены и бинарь, и shared lib).
 - **App-репо** (`ByeByeDPI-x-tg-ai`, ветка `autopilot-b4-style`, v2.0.17/37, устройство
-  b02d55cd): движок — сабмодуль на `ba53229` (17.3). **Kotlin-интеграция новых флагов
-  НЕ сделана** (остаток Фазы 1): `StrategyArgs.kt` не знает `-G`, regex `-Q`
-  (`([ro]+)?(,?msize=-?\d+)?`) пропускает только r/o/msize; `StrategyFamilies`/
-  `PromptBuilder`/`lab_strategies.txt` — без новых техник. Gap — в §8.4
-  `CIADPI_ENGINE_UPGRADE.md`.
-- Ресёрч-раунд (сессия 4) завершён: аудит PR/issues апстрима, механики TTL/detect/cache
-  по коду, находки (wake-pipe, HRR, resume-bug, CVE→-Y) — §7 сессия 4 и §8
-  `CIADPI_ENGINE_UPGRADE.md`. Создан компактный гайд для локальной 4B-модели:
-  `docs/STRATEGY_GUIDE_COMPACT.md`.
+  b02d55cd): движок — сабмодуль на `ba53229` (17.3). Интеграция 17.5 — отдельная
+  сессия по плану **`docs/ENGINE_INTEGRATION_PLAN.md`** (копия в docs app-репо):
+  gitlink на форк, Kotlin-флаги (`StrategyArgs` не знает `-G`, regex `-Q`
+  пропускает только r/o/msize — gap §8.4 `CIADPI_ENGINE_UPGRADE.md`), JNI-запись
+  в `wake_fd`, гайд для 4B, гейты верификации, тег `phase1-ok`.
+- Ресёрч-раунд (сессия 4): PR/issue-аудит апстрима, TTL/detect/кэш-механики по коду,
+  находки (wake-pipe, HRR, resume-bug, CVE→-Y) — §7 сессия 4 и §8
+  `CIADPI_ENGINE_UPGRADE.md`; компактный гайд для 4B-модели
+  `docs/STRATEGY_GUIDE_COMPACT.md` (на английском — экономия токенов).
 - **Решение (2026-12-18):** изменения движка — через **форк на GitHub** (вариант B, §3).
 
 ## 1. Ограничения (не обсуждаются)
@@ -182,18 +186,25 @@ tlsrec/TTL/fake). Реально новые для нас вещи: **надёж
 
 ### 4.1 Находки ресёрч-раунда (сессия 4) — фиксы и гардрейлы
 
-- **W1. Wake-pipe (PR #431, open).** `epoll_wait` воркера не просыпается при stop/force-close,
-  если interest-лист пуст → поток (и `g_proxy_running`) живут вечно, каждый следующий
-  `nativeStart` падает с «proxy already running». Прямо влияет на перезапуски движка
-  из JNI (Lab-свипы, смена стратегии). Патч ~40 строк (Linux-only, `wake_fd` +
-  `on_wake` → `pool->brk`), проверен апстримом на планшете (38+ циклов).
-  **Кандидат на backport в наш форк** (не слит апстримом — брать диффом, не merge).
-- **B1. Resume-bug в `desync()` (наш код, находка сессии 3).**
-  `val->pair->part_sent = curr_part;` (desync.c:693) присваивается ДО валидации `s`
-  отправки части → при EAGAIN/частичной отправке часть считается отправленной,
-  данные теряются (соединение ломается на resume). Фикс: перенести присваивание после
-  проверки `s`. Требует отдельного решения и теста (Lab A/B + эмуляция EAGAIN);
-  в текущей сессии НЕ менялся (ограничение «не сломать работающее»).
+- **W1. Wake-pipe (PR #431) — ЗАБАКПОРЧЕН В СЕССИИ 5 (VERSION 17.5).**
+  `epoll_wait` воркера не просыпался при stop/force-close, если interest-лист пуст
+  → поток (и «running»-флаг на стороне встраивающей стороны) жил вечно, каждый
+  следующий `nativeStart` падал с «proxy already running». Перенесён патч PR
+  (read-end wake-pipe + глобальный `wake_fd` + корректное владение fd: read-end
+  закрывает pool через del_event/destroy_pool, write-end — start_event_loop) +
+  собственные дополнения: `on_cancel` (SIGINT/SIGTERM) тоже будит воркер записью
+  в wake-pipe. **Сторона записи для JNI приложения** (`extern int wake_fd;
+  write(wake_fd, "w", 1)`) — в app-репо, см. `ENGINE_INTEGRATION_PLAN.md` §3.
+- **B1. Resume-bug в `desync()` — ИСПРАВЛЕН В СЕССИИ 5 (VERSION 17.5).**
+  `val->pair->part_sent = curr_part;` присваивался ДО проверки результата `s`
+  отправки части (desync.c) → при EAGAIN/частичной отправке/ERR_WAIT часть
+  считалась отправленной, и на ретрае её байты молча терялись (соединение
+  зависало, TLS ломалось). Фикс: присваивание перенесено после валидации `s`
+  (ERR_WAIT/EAGAIN/частичная — часть не запоминается, на ретрае пересылается
+  штатной веткой). Семантика resume для «части в SNDBUF» (sock_has_notsent)
+  сохранена: offset == pos → ветка part_skip даёт s=0, повторной отправки нет.
+  Требует подтверждения на устройстве (A/B + длинная сессия) — см. гейты
+  `ENGINE_INTEGRATION_PLAN.md` §5.
 - **G1. `-Y` drop-sack без root (issue #408, CVE-2026-53236).** Ubuntu/ряд других
   ядер ограничили `SO_ATTACH_FILTER` (cBPF) для CAP_NET_ADMIN → `-Y` падает с
   «Operation not permitted». На Android без root `-Y` может не работать;
@@ -355,3 +366,39 @@ tlsrec/TTL/fake). Реально новые для нас вещи: **надёж
   (NDK → assembleRelease → устройство → A/B → `phase1-ok`); (2) решение по backport
   W1 (wake-pipe) и фиксу B1 (resume-bug) — оба малые, но требуют теста на устройстве;
   (3) M11 (HRR) и M10 — в Фазу 2; (4) push в форк — только по команде пользователя.
+
+### 2026-12-18, сессия 5 (баги движка, VERSION 17.5, сборка + CI, план интеграции)
+- Команда пользователя: в этой сессии — всё, что касается движка; баги править;
+  собрать движок и проверить пайплайн, чтобы его можно было скачать с GitHub;
+  интеграцию в app-репо делать там (отдельная сессия) по плану.
+- **B1 (resume-bug) исправлен** (`desync.c`): `part_sent = curr_part` перенесено
+  после валидации `s` (ERR_WAIT/EAGAIN/частичная отправка больше не «съедают»
+  часть при ретрае). Анализ контракта resume сделан по коду: `buff->offset`
+  двигается в `on_tunnel` (proxy.c:743–791) между попытками, `part_sent` должен
+  указывать на последнюю ПОЛНОСТЬЮ отправленную часть; ветка `curr_part == part_skip`
+  при offset == pos даёт s=0 (часть уже в SNDBUF — не дублируется).
+- **W1 (wake-pipe) забакпорчен** (`proxy.c`, backport PR hufrea/byedpi#431):
+  `wake_fd` + `on_wake` (drain + `pool->brk = 1` + return -1 → del_event закрывает
+  read-end), pipe в `start_event_loop` (O_NONBLOCK, fallback при ошибке),
+  unpublished-close write-end после `destroy_pool`. Сверх PR: `on_cancel`
+  (SIGINT/SIGTERM) будит воркер записью в wake-pipe. Сторона записи для JNI —
+  в app-репо (интеграционный план §3).
+- **VERSION 17.4 → 17.5** (`main.c`); README: секция «Сборки этого форка».
+- **Верификация:** NDK r27 clang 18, aarch64-linux-android24 — и бинарь, и
+  `libbyedpi.so` (shared, `-DANDROID_APP -llog` — как production CMakeLists app-репо)
+  компилируются+линкуются, новых предупреждений нет (единственное — pre-existing
+  `nonstring` packets.c:48).
+- **CI:** создан `.github/workflows/build.yml` — jobs: android-aarch64 (NDK-clang
+  из preinstalled NDK runner-а: CLI + shared lib с logcat), linux-x86_64 (make +
+  smoke `-v`), release (на тегах `v*` — GitHub Release через gh). Артефакты:
+  `ciadpi-aarch64`, `libbyedpi-aarch64.so`, `ciadpi` (linux).
+- **План интеграции** создан: `docs/ENGINE_INTEGRATION_PLAN.md` (gitlink на форк,
+  Kotlin-флаги, JNI wake_fd, гайд 4B, гейты, кандидаты M11/M4/M3/M2.5/M7/M10).
+  Скопирован в docs app-репо + создан AGENTS.md app-репо для новой сессии.
+- Ветка `engine-upgrade` + теги `baseline-engine-17.3`, `v17.5` запушены в origin
+  (форк) — по явной команде пользователя («проверь пайплайн чтоб можно было его
+  качать с гитхаба»).
+- **Не сделано / следующий шаг:** интеграция 17.5 в ByeByeDPI-x-tg-ai — отдельная
+  сессия в app-репо по `ENGINE_INTEGRATION_PLAN.md`; после неё — гейты и тег
+  `phase1-ok`. Кандидаты движка (M11 HRR, M4 ret, M3/M2.5, M7, M10) — Фаза 2,
+  по мере надобности.

@@ -1,6 +1,21 @@
 Implementation of some DPI bypass methods.
 The program is a local SOCKS proxy server.
 
+## Сборки этого форка (byedpi-chtb)
+
+- **17.5** (ветка `engine-upgrade`): M1 fake-mirror (`-Q mirror,dupsid,padencap`),
+  M2 fake-per-segment (`-G/--fake-per`) и два исправления:
+  - resume-bug в `desync()`: `part_sent` присваивался до проверки результата
+    отправки части — при EAGAIN/частичной отправке байты части молча терялись
+    (соединение зависало/TLS ломалось на ретрае);
+  - wake-pipe (backport PR hufrea/byedpi#431): `epoll_wait` воркера не просыпался
+    при остановке — встроенный прокси залипал на «already running» при
+    перезапусках; добавлен глобальный `wake_fd` для встраивающей стороны
+    (JNI stop/force-close, сигналы).
+- Базовый тег: `baseline-engine-17.3` (VERSION 17.3, апстрим hufrea/byedpi).
+- CI: `.github/workflows/build.yml` — Android aarch64 (CLI + `libbyedpi.so` с
+  logcat-логами) и Linux x86_64; на тегах `v*` создаётся GitHub Release.
+
 Usage example:
 ```
 ciadpi --disorder 1 --auto=torst --tlsrec 1+s
