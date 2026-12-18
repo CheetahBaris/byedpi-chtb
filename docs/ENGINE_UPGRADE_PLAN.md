@@ -392,6 +392,18 @@ tlsrec/TTL/fake). Реально новые для нас вещи: **надёж
   из preinstalled NDK runner-а: CLI + shared lib с logcat), linux-x86_64 (make +
   smoke `-v`), release (на тегах `v*` — GitHub Release через gh). Артефакты:
   `ciadpi-aarch64`, `libbyedpi-aarch64.so`, `ciadpi` (linux).
+- **CI release-джоб отлажен до зелёного** (3 итерации, коммиты 96f9429 →
+  d839ac1 → a155c08): (1) без checkout gh не мог определить репозиторий →
+  `--repo "$GITHUB_REPOSITORY"`; (2) флага `--clobber` у `gh release create`
+  не существует (unknown flag) → убран; (3) checkout притягивал каталог
+  `dist/` апстрима (linux/docker/bsd/windows-упаковка) и `find dist` подхватывал
+  его файлы, включая дубли README → 422 «ReleaseAsset.name already exists» →
+  артефакты теперь в изолированный `release-assets/`, checkout убран, шаг
+  идемпотентен (существующий/частичный релиз удаляется и создаётся заново).
+  Секреты/переменные не нужны — всё на дефолтном `GITHUB_TOKEN`
+  (`permissions: contents: write`). **Релиз `v17.5` опубликован**
+  (ciadpi-aarch64, libbyedpi-aarch64.so, ciadpi linux) — движок скачивается
+  с GitHub: https://github.com/CheetahBaris/byedpi-chtb/releases/tag/v17.5
 - **План интеграции** создан: `docs/ENGINE_INTEGRATION_PLAN.md` (gitlink на форк,
   Kotlin-флаги, JNI wake_fd, гайд 4B, гейты, кандидаты M11/M4/M3/M2.5/M7/M10).
   Скопирован в docs app-репо + создан AGENTS.md app-репо для новой сессии.

@@ -15,6 +15,9 @@ The program is a local SOCKS proxy server.
 - Базовый тег: `baseline-engine-17.3` (VERSION 17.3, апстрим hufrea/byedpi).
 - CI: `.github/workflows/build.yml` — Android aarch64 (CLI + `libbyedpi.so` с
   logcat-логами) и Linux x86_64; на тегах `v*` создаётся GitHub Release.
+- Готовые сборки: https://github.com/CheetahBaris/byedpi-chtb/releases/tag/v17.5
+  (`ciadpi-aarch64` — CLI для Android, `libbyedpi-aarch64.so` — shared lib с
+  логированием в logcat, `ciadpi` — Linux x86_64).
 
 Usage example:
 ```
